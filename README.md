@@ -1,0 +1,5 @@
+# VPViz-HMBA
+
+Independent data host for the Allen HMBA human ventral pallidum dataset in [VPViz](https://kravitzlab.github.io/VPViz/). Source: [Cross-species consensus atlas of the primate basal ganglia](https://pubmed.ncbi.nlm.nih.gov/41446173/), [Allen ABC Atlas](https://alleninstitute.github.io/abc_atlas_access/descriptions/HMBA-10XMultiome-BG-Cross-Species.html), CC BY-NC 4.0. The pinned extraction pipeline selects anatomical VeP dissections and preserves published annotations and embedding; gene counts are losslessly converted. Normalization denominators use the aligned gene matrix, not whole-transcriptome totals. No cell-type homology or batch correction across studies is implied.
+
+The workflow reruns the previously validated public-source import because a repository-scoped Actions token cannot download another repository's private Actions artifact. It verifies the prior exact nucleus, gene, donor, population and count totals before publication. The separate data site avoids the GitHub Pages 1 GB limit. No access tokens or private data are needed.
