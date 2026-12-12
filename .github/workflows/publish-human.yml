@@ -1,10 +1,14 @@
-name: Publish verified human ventral pallidum dataset
+name: Build and publish verified HMBA ventral pallidum datasets
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/publish-human.yml']
+    paths:
+      - '.github/workflows/publish-human.yml'
+      - 'tools/**'
+      - 'requirements.txt'
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 concurrency:
@@ -17,56 +21,64 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: KravitzLab/VPViz-data
-          ref: d1584c05d95ab9283b6d5cc880380176c1f52674
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - name: Install data access dependencies
-        run: pip install git+https://github.com/alleninstitute/abc_atlas_access.git anndata scipy pandas numpy h5py s3fs
-      - name: Extract and round-trip validate human VeP counts
-        run: python -u tools/prepare_human.py
+          python-version: '3.12'
+          cache: pip
+      - name: Install pinned data-access dependencies
+        run: pip install -r requirements.txt
+      - name: Find a reusable human Pages artifact from main
+        id: human
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, {
+              owner: context.repo.owner, repo: context.repo.repo, name: 'github-pages', per_page: 100
+            });
+            const candidates = artifacts.filter(a => !a.expired && a.workflow_run?.head_branch === 'main');
+            candidates.sort((a,b) => b.id - a.id);
+            core.setOutput('artifact_id', candidates[0]?.id || '');
+            core.setOutput('run_id', candidates[0]?.workflow_run?.id || '');
+            if (candidates.length) core.info(`Reusing human data from Pages artifact ${candidates[0].id}`);
+            else core.info('Pages artifacts expired; the exact public human files will be restored instead.');
+      - name: Download original human data without preprocessing
+        if: steps.human.outputs.artifact_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ steps.human.outputs.artifact_id }}
+          path: artifacts/human
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.human.outputs.run_id }}
+      - uses: actions/cache@v4
+        with:
+          path: abc-cache
+          key: hmba-metadata-20261130-e354db649b1fc2ba
+      - name: Extract and round-trip validate anatomical macaque VeP counts
+        run: python -u tools/prepare_macaque.py
       - uses: actions/checkout@v4
         with:
           repository: KravitzLab/VPViz
           ref: ef895d827c39e351a050cbda14d2aac0e0a2991e
           path: vpviz
           persist-credentials: false
-      - name: Verify all library totals and build discovery summaries
-        run: python vpviz/tools/prepare_discovery.py staging/human
-      - name: Verify release and assemble separate data site
+          sparse-checkout: tools
+      - name: Verify every library total and build discovery summaries
+        run: python vpviz/tools/prepare_discovery.py staging/hmba_macaque
+      - name: Preserve exact human data and assemble the combined site
+        env:
+          HUMAN_ARTIFACT_ID: ${{ steps.human.outputs.artifact_id }}
         run: |
-          mkdir -p site/data
-          mv staging/human site/data/
-          python - <<'PY'
-          import json
-          from pathlib import Path
-          root = Path('site/data')
-          d = json.loads((root/'human/index.json').read_text())
-          qc = json.loads((root/'human/qc.json').read_text())
-          idx = json.loads((root/'human/discovery/index.json').read_text())
-          assert d['species']=='human' and d['study']=='HMBA' and d['encoding']=='u16-gzip'
-          assert len(d['cells'])==len(d['totals'])==25455 and len(d['genes'])==16630
-          assert qc['genes_roundtrip_verified']==16630 and qc['counts_sum']==391376765
-          assert qc['excluded_without_annotation']==0 and qc['region']=='VeP'
-          assert qc['source_release']=='releases/20261130/manifest.json'
-          assert len(qc['donors'])==5 and sum(qc['donors'].values())==25455
-          assert len(idx['clusters'])==52 and sum(c['n'] for c in idx['clusters'])==25455 and idx['genes']==d['genes']
-          assert len(list((root/'human/genes').glob('*.bin.gz')))==16630
-          assert all(c['region']=='VeP' and c['study']=='HMBA' for c in d['cells'])
-          marker={'schema':1,'human':{'verified':True,'study':'HMBA','region':'VeP','nuclei':25455,'genes':16630,'donors':5,'populations':52,'source_release':qc['source_release'],'license':'CC BY-NC 4.0','counts_sum':qc['counts_sum']}}
-          (root/'version.json').write_text(json.dumps(marker,separators=(',',':')))
-          print('All 25,455 human VeP nuclei and 16,630 genes verified')
-          PY
-          printf '%s\n' '<!doctype html><meta charset="utf-8"><title>VPViz HMBA data</title><h1>Human ventral pallidum data for VPViz</h1><p>Source: <a href="https://pubmed.ncbi.nlm.nih.gov/41446173/">Cross-species consensus atlas of the primate basal ganglia</a>, Allen HMBA. <a href="https://alleninstitute.github.io/abc_atlas_access/descriptions/HMBA-10XMultiome-BG-Cross-Species.html">Source data</a>, CC BY-NC 4.0. Published taxonomy and embedding, human VeP dissections only. Raw aligned-gene counts are losslessly converted to sparse files; normalization uses aligned-gene totals.</p><p><a href="https://kravitzlab.github.io/VPViz/">Open VPViz</a></p>' > site/index.html
-          size=$(du -sb site | cut -f1)
-          echo "Human-only site size: $size bytes"
-          test "$size" -lt 1000000000
+          if test -n "$HUMAN_ARTIFACT_ID"; then
+            python tools/assemble_site.py --human-artifact artifacts/human
+          else
+            python tools/assemble_site.py
+          fi
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
   deploy:
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     environment:
